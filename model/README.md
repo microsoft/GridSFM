@@ -181,6 +181,21 @@ Column ordering is defined in `gridsfm/schema.py`:
 
 `prepare_for_inference(data)` mutates the input (attaches PE features, adds `branch_ac` / `branch_tr` / `cycle` node types, widens `bus.x` from 4 to 16 columns). `predict(model, scenario)` deep-copies a user-passed `HeteroData` before mutating.
 
+### Building your own `.pyg.json`
+
+The easiest route is to write your grid as a MATPOWER `.m` (or PowerModels JSON) file and run [`export_gridsfm_data.jl`](../power_grid/US/topology_solver_pipeline/export_gridsfm_data.jl). It applies every convention below and also solves the AC-OPF, so you get a ground-truth `solution`. If you build the file another way (e.g. from pandapower or PyPSA), match PowerModels' conventions exactly. The model does not validate units, and wrong ones produce plausible-looking but meaningless output.
+
+- **Units.** Everything is per-unit on `baseMVA` (`grid.context`), except `base_kv` (kV) and `tap` (ratio). Angles, including `angmin`/`angmax` and the transformer `shift`, are in radians.
+- **Costs.** `cp2, cp1, cp0` are PowerModels per-unit coefficients: `cp2 = c2·baseMVA²`, `cp1 = c1·baseMVA`, `cp0 = c0`, for MATPOWER `c2, c1, c0` in $/MW²h, $/MWh and $/h. Cost is then `cp2·Pg² + cp1·Pg + cp0` with `Pg` in p.u. Only polynomial costs of degree ≤ 2 are representable.
+- **Generator columns 1 and 4** (`pg`, `qg`) are the case file's initial dispatch, not an OPF solution.
+- **Shunt columns are `[bs, gs]`**, the reverse of MATPOWER's `Gs, Bs` order.
+- **Line charging** is split evenly: `b_fr = b_to = b/2`.
+- **`ac_line` vs `transformer`** follows PowerModels: a MATPOWER branch with `tap != 0` is a transformer, even when `tap == 1`.
+- **Bounds must be finite.** `Pg`, `Qg` and `V` predictions are clipped into `[Pmin, Pmax]`, `[Qmin, Qmax]` and `[Vmin, Vmax]`. Infinite limits (common for pandapower external grids) break this.
+- **One slack bus** (`bus_type == 3`) and **one connected network.** The DC prior and the angle reference are built per graph around the slack. Drop isolated buses and islands without a slack before exporting.
+- **Thermal ratings should be real and positive.** Released training scenarios have finite, positive `rate_a`. Unrated branches (`rate_a <= 0`) and very large placeholders shift predictions substantially; see #32. #33 proposes a loader warning for `rate_a <= 0` and for NaN/inf values.
+- **HVDC lines are not part of the schema**, and `export_gridsfm_data.jl` does not export PowerModels `dcline` (see #31). Represent their transfers as fixed injections if you need them.
+
 ## Caches
 
 Three per-topology caches keyed by SHA-1 over topology + relevant `edge_attr` bytes, so impedance perturbations (line derating) and topology perturbations (line outages, N-1) both invalidate correctly.
