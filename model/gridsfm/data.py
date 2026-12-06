@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import List, Union
 
@@ -11,6 +12,7 @@ from torch_geometric.data import Batch, HeteroData
 from .blocks import DEFAULT_INPUT_DIMS
 from .cycle_basis import prepare_for_grid_transformer_
 from .pe_features import attach_pe_features_
+from .schema import AC_LINE_KEY, AC_LINE_RATE_A_IDX, TR_RATE_A_IDX, TRANSFORMER_KEY
 
 
 _CANONICAL_EDGE_TYPES = {
@@ -82,6 +84,49 @@ def _wire_edges_into(d: HeteroData, edges: dict, path) -> None:
                 d["bus", et, src].edge_index = torch.stack([receivers, senders], dim=0)
 
 
+class GridSFMInputWarning(UserWarning):
+    """Input data that loads but is likely out of distribution for the model."""
+
+
+def _warn_on_suspicious_inputs(d: HeteroData, path) -> None:
+    """Warn (do not fail) on inputs the model accepts silently but that skew
+    its predictions: non-finite feature values, and non-positive branch
+    `rate_a` (e.g. MATPOWER's 0 = "unlimited"), which no released
+    training scenario contains."""
+    for nt in d.node_types:
+        x = getattr(d[nt], "x", None)
+        if x is not None and x.numel() and not torch.isfinite(x).all():
+            bad = (~torch.isfinite(x)).any(dim=0).nonzero().flatten().tolist()
+            n_rows = int((~torch.isfinite(x)).any(dim=1).sum())
+            warnings.warn(
+                f"{path}: nodes.{nt} has non-finite values in {n_rows} row(s), "
+                f"column(s) {bad}; see gridsfm/schema.py for the column layout.",
+                GridSFMInputWarning, stacklevel=3,
+            )
+    for key, rate_idx in ((AC_LINE_KEY, AC_LINE_RATE_A_IDX),
+                          (TRANSFORMER_KEY, TR_RATE_A_IDX)):
+        if key not in d.edge_types:
+            continue
+        ea = d[key].edge_attr
+        if ea.numel() and not torch.isfinite(ea).all():
+            bad = (~torch.isfinite(ea)).any(dim=0).nonzero().flatten().tolist()
+            warnings.warn(
+                f"{path}: edges.{key[1]}.features has non-finite values in "
+                f"column(s) {bad}.",
+                GridSFMInputWarning, stacklevel=3,
+            )
+        if ea.size(1) > rate_idx:
+            n_nonpos = int((ea[:, rate_idx] <= 0).sum())
+            if n_nonpos:
+                warnings.warn(
+                    f"{path}: {n_nonpos} of {ea.size(0)} {key[1]} branch(es) have "
+                    f"rate_a <= 0. Unrated branches are out of distribution and "
+                    f"can shift the predicted dispatch substantially; supply "
+                    f"realistic thermal ratings if available.",
+                    GridSFMInputWarning, stacklevel=3,
+                )
+
+
 def _fill_missing_node_tensors(d: HeteroData) -> None:
     for nt, dim in DEFAULT_INPUT_DIMS.items():
         if nt not in d.node_types or not hasattr(d[nt], "x") or d[nt].x is None:
@@ -114,6 +159,7 @@ def load_pyg_json(path: Union[str, Path]) -> HeteroData:
             d[nt].x = _to_tensor(nodes[nt])
 
     _wire_edges_into(d, g.get("edges", {}), path)
+    _warn_on_suspicious_inputs(d, path)
     return d
 
 
@@ -169,6 +215,7 @@ def load_opfdata(path: Union[str, Path]) -> HeteroData:
             d[nt].x = _to_tensor(nodes[nt])
 
     _wire_edges_into(d, edges, path)
+    _warn_on_suspicious_inputs(d, path)
     return d
 
 

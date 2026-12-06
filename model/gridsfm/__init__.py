@@ -10,6 +10,7 @@ from torch_geometric.data import HeteroData
 from . import schema
 from .checkpoint import load_from_hf, load_model
 from .data import (
+    GridSFMInputWarning,
     batch_data_list,
     load_opfdata,
     load_pyg_json,
@@ -117,6 +118,7 @@ def predict(
 __all__ = [
     # Inference
     "GridTransformerBackbone",
+    "GridSFMInputWarning",
     "batch_data_list",
     "load_model",
     "load_from_hf",
