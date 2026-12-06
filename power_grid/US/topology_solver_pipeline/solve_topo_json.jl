@@ -154,6 +154,18 @@ preprocessing needed.
     if !isfile(input_path)
         println("Input not found: $input_path"); exit(1)
     end
+    # run_opf_relaxation.jl reads the input as JSON, so a MATPOWER / PSS/E
+    # file would "crash" at every relaxation level and end in the misleading
+    # "no level produced a cold-strict solvable JSON". Fail early instead.
+    if lowercase(splitext(input_path)[2]) != ".json"
+        println("""
+Input must be a PowerModels-native JSON file (got: $(basename(input_path))).
+Convert MATPOWER (.m) or PSS/E (.raw) cases first, e.g.:
+
+  julia --project=. -e 'using PowerModels, JSON3; d = PowerModels.parse_file(ARGS[1]); open(io -> JSON3.write(io, d), ARGS[2], "w")' case.m case.json
+""")
+        exit(2)
+    end
     mkpath(dirname(output_path))
 
     result = make_solvable(input_path, output_path)
